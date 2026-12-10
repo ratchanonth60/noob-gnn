@@ -5,7 +5,7 @@ import torch
 from torch import nn
 
 from agents.evaluator import Scores
-from evolution.population import SearchSettings, evolve
+from evolution.population import SearchBudget, SearchSettings, evolve
 from evolution.selection import Candidate
 from optimizers.hybrid_optimizer import adamw_search
 from optimizers.latent_adam import latent_refiner
@@ -50,6 +50,15 @@ class OptimizerTest(TestCase):
         self.assertEqual(report["candidate_evaluations_in_budget"], 2)
         self.assertEqual(report["optimizer_steps"], 2)
 
+    def test_pilot_rejects_zero_gradients_even_when_adamw_would_apply_weight_decay(self):
+        settings = SearchSettings(hybrid_steps=1)
+        polish = latent_refiner(
+            self.model, lambda genome: {"weight": genome[0] * 0},
+            iter([self.batch]), settings, check_gradients=True,
+        )
+        with self.assertRaisesRegex(ValueError, "only zero latent gradients"):
+            polish(self.parents[1].genome, SearchBudget(None))
+
     def test_adamw_keeps_parent_when_the_first_evaluation_exceeds_budget(self):
         elapsed = 0.0
 
@@ -64,5 +73,6 @@ class OptimizerTest(TestCase):
                 SearchSettings(seconds=1, hybrid_steps=1, weights_lr=0.1),
             )
         self.assertIs(winner, self.parents[0])
-        self.assertEqual(report["candidate_evaluations_started"], 1)
+        self.assertEqual(report["candidate_proposals_started"], 1)
+        self.assertEqual(report["candidate_evaluations_started"], 0)
         self.assertEqual(report["candidate_evaluations_in_budget"], 0)

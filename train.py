@@ -36,6 +36,10 @@ def main(argv=None):
     parser.add_argument("--theta-path", type=Path, help="load a local Theta pipeline")
     parser.add_argument("--theta-revision", help="pin the Hub checkpoint revision")
     parser.add_argument("--output-dir", type=Path, help="new directory for JSON and Safetensors")
+    parser.add_argument(
+        "--pilot", action="store_true",
+        help="run crossover, mutation and gradient checks without test evaluation",
+    )
     parser.add_argument("--seed", type=int, default=2001)
     parser.add_argument("--epochs", type=positive_int, default=5)
     parser.add_argument("--parent-epochs", type=positive_int, default=2)
@@ -87,7 +91,7 @@ def main(argv=None):
     pipeline = WeightSpacePipeline.from_pretrained(checkpoint, revision=args.theta_revision).to(device)
     print(f"Loading {args.benchmark} and running the experiment", file=sys.stderr)
     benchmark = load_benchmark(args.benchmark)
-    datasets = benchmark.load_datasets(args.data_dir)
+    datasets = benchmark.load_datasets(args.data_dir, include_test=not args.pilot)
     search = SearchSettings(
         generations=args.generations,
         seconds=args.search_seconds,
@@ -101,7 +105,7 @@ def main(argv=None):
     )
     report, winners = run_experiment(
         pipeline, datasets, device, args.seed, args.epochs, args.parent_epochs, args.batch_size, search,
-        make_model=benchmark.build_model,
+        make_model=benchmark.build_model, pilot=args.pilot,
     )
     report["config"] = {
         "benchmark": args.benchmark,
@@ -111,6 +115,7 @@ def main(argv=None):
         "batch_size": args.batch_size,
         "checkpoint": checkpoint,
         "revision": getattr(pipeline.model.config, "_commit_hash", None) or args.theta_revision,
+        "pilot": args.pilot,
         "device": device,
         "hardware": torch.cuda.get_device_name() if device == "cuda" else platform.platform(),
         "versions": {package: version(package) for package in ("torch", "torchvision", "wsl-theta", "safetensors")},

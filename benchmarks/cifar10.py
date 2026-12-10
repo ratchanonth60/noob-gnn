@@ -30,7 +30,7 @@ def build_model():
     return SmallCNN()
 
 
-def load_datasets(root):
+def load_datasets(root, *, include_test=True):
     from torchvision import datasets, transforms
 
     transform = transforms.Compose([
@@ -38,5 +38,5 @@ def load_datasets(root):
         transforms.Normalize((0.4914, 0.4822, 0.4465), (0.2470, 0.2435, 0.2616)),
     ])
     training = datasets.CIFAR10(root, train=True, download=True, transform=transform)
-    test = datasets.CIFAR10(root, train=False, download=True, transform=transform)
+    test = datasets.CIFAR10(root, train=False, download=True, transform=transform) if include_test else None
     return split_dataset(training, test, validation_size=5000)

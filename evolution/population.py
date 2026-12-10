@@ -29,6 +29,7 @@ class SearchBudget:
         self.started = perf_counter()
         self.deadline = math.inf if seconds is None else self.started + seconds
         self.attempted = 0
+        self.evaluations_started = 0
         self.completed = 0
         self.optimizer_steps = 0
 
@@ -38,6 +39,7 @@ class SearchBudget:
     def evaluate(self, genome, weights, score):
         if not self.has_time():
             return None
+        self.evaluations_started += 1
         validation = score(weights)
         if perf_counter() > self.deadline:
             return None
@@ -48,7 +50,8 @@ class SearchBudget:
 
     def report(self, history):
         return {
-            "candidate_evaluations_started": self.attempted,
+            "candidate_proposals_started": self.attempted,
+            "candidate_evaluations_started": self.evaluations_started,
             "candidate_evaluations_in_budget": self.completed,
             "optimizer_steps": self.optimizer_steps,
             "search_wall_seconds": perf_counter() - self.started,

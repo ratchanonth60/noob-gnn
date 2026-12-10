@@ -99,6 +99,55 @@ class ExperimentTest(TestCase):
             self.assertEqual(report[arm]["optimizer_steps"], 2 if arm in ("hybrid", "adamw") else 0)
             self.assertIn("accuracy", report[arm]["test"])
 
+    def test_pilot_checks_crossover_and_mutation_without_reading_test(self):
+        images = torch.randn(12, 3, 32, 32, generator=torch.Generator().manual_seed(6))
+        labels = torch.arange(12) % 10
+
+        class UnreadableTestDataset(TensorDataset):
+            def __getitem__(self, index):
+                raise AssertionError("Pilot must not read test examples")
+
+            def __len__(self):
+                raise AssertionError("Pilot must not inspect the test dataset")
+
+        datasets = (
+            TensorDataset(images[:4], labels[:4]),
+            TensorDataset(images[4:8], labels[4:8]),
+            UnreadableTestDataset(images[8:], labels[8:]),
+        )
+        args = (datasets, "cpu", 7, 1, 1, 4, SearchSettings(generations=1, children=1))
+        with patch.object(ThetaDecoder, "differentiable", ThetaDecoder.decode):
+            report, _ = run_experiment(RoundTripFixture(), *args, pilot=True)
+        diagnostics = report["diagnostics"]
+        self.assertEqual(diagnostics["crossover_endpoints"], [
+            {"alpha": 1, "parent_index": 0, "relative_weight_l2": 0.0},
+            {"alpha": 0, "parent_index": 1, "relative_weight_l2": 0.0},
+        ])
+        for mutation in diagnostics["mutation"]["samples"]:
+            self.assertGreater(mutation["latent_relative_weight_l2"], 0)
+            self.assertAlmostEqual(mutation["latent_relative_weight_l2"], mutation["weights_relative_weight_l2"])
+        self.assertEqual(len(diagnostics["mutation"]["samples"]), 8)
+        self.assertGreater(diagnostics["hybrid_step"]["relative_latent_l2"], 0)
+        self.assertNotIn("test", report["latent"])
+        self.assertNotIn("original_test", report["parents"][0])
+        self.assertGreaterEqual(report["parents"][0]["theta_roundtrip_wall_seconds"], 0)
+
+        class ReferenceDependentDecoder(RoundTripFixture):
+            def encode(self, model, *, batch_size):
+                item = super().encode(model, batch_size=batch_size)
+                # A fixed marker makes the two reference contexts distinct.
+                key = "fc.0.weight"
+                item.state_dict[key] = torch.full_like(item.state_dict[key], self.decode_count)
+                return item
+
+            def decode(self, item, *, batch_size):
+                result = super().decode(item, batch_size=batch_size)
+                result.state_dict["fc.0.weight"] += item.state_dict["fc.0.weight"]
+                return result
+
+        with self.assertRaisesRegex(ValueError, "Crossover alpha=0.*parent 1"):
+            run_experiment(ReferenceDependentDecoder(), *args, pilot=True)
+
     def test_candidate_finishing_after_deadline_cannot_win(self):
         elapsed = 0.0
         weight = torch.tensor([1.0])
@@ -119,3 +168,25 @@ class ExperimentTest(TestCase):
         self.assertEqual(stats["candidate_evaluations_started"], 1)
         self.assertEqual(stats["candidate_evaluations_in_budget"], 0)
         self.assertEqual(stats["search_wall_seconds"], 2.0)
+
+    def test_decode_finishing_after_deadline_does_not_start_validation(self):
+        elapsed = 0.0
+        weight = torch.tensor([1.0])
+        parent = Candidate((weight,), {"weight": weight}, Scores(2.0, 0.5))
+
+        def decode(genome):
+            nonlocal elapsed
+            elapsed += 2.0
+            return {"weight": genome[0]}
+
+        def score(_weights):
+            self.fail("Validation must not start after the deadline")
+
+        with patch("evolution.population.perf_counter", side_effect=lambda: elapsed):
+            winner, stats = evolve(
+                [parent, parent], decode, score, SearchSettings(seconds=1, children=1), seed=1,
+            )
+        self.assertIs(winner, parent)
+        self.assertEqual(stats["candidate_proposals_started"], 1)
+        self.assertEqual(stats["candidate_evaluations_started"], 0)
+        self.assertEqual(stats["candidate_evaluations_in_budget"], 0)
